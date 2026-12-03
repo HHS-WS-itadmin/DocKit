@@ -6,7 +6,9 @@
 // const DOCKIT_VERSION = "V1.8.10"; // Adding Status badge colors
 // const DOCKIT_VERSION = "V1.8.20"; // Changing image links to preview
 // const DOCKIT_VERSION = "V1.8.21"; // CLEAN-UP before deployment - DEPLOYED
-const DOCKIT_VERSION = "V1.8.22"; // Fix IGNORED_GROUP_MEMBERS bug - DEPLOYED
+// const DOCKIT_VERSION = "V1.8.22"; // Fix IGNORED_GROUP_MEMBERS bug - DEPLOYED
+// const DOCKIT_VERSION = "V1.8.23"; // Adding default Item ID
+const DOCKIT_VERSION = "V1.8.30"; // Changing getArchiveFolderHierarchy
 
 /**************************************************************************************************
  * Library inserted in Apps Scripts as DocKit - has the following public functions:
@@ -47,6 +49,10 @@ const DOCKIT_VERSION = "V1.8.22"; // Fix IGNORED_GROUP_MEMBERS bug - DEPLOYED
  * getDocKitVersion()
  *    - Retrieves the current version of the DocKit Library.
  * 
+ * --- ID GENERATION UTILITIES ---
+ * generateCompactItemId(prefix, timeZone)
+ *    - Generates a 10-char Crockford Base-32 date-coded ID (e.g., "H.26M.3K8M").
+ * 
  * --- SHARING & PERMISSIONS ---
  * checkSharingRules(fileIds, targetRules, definedGroups, ignoredEmails)
  *    - Evaluates files against a target set of rules, returning a status code and list of violators.
@@ -73,6 +79,48 @@ function getDocKitVersion() {
 }
 
 /***************************************************************************************************
+ * Generates a compact, collision-resistant, chronological Item ID using Crockford Base-32.
+ * Format: <PREFIX>.<YY><MONTH_CODE>.<2-char Date/Time Bucket><2-char Random> (e.g., "H.26M.3K8M")
+ * Month codes (ABCDEFGHJKMN) skip 'I' and 'L' to avoid visual ambiguity with '1'.
+ * 
+ * @param {string} [prefix="H"] - Institution or collection prefix before the first dot.
+ * @param {string} [timeZone] - IANA timezone string; defaults to Session.getScriptTimeZone().
+ * @returns {string} The generated compact Item ID.
+ */
+function generateCompactItemId(prefix, timeZone) {
+  const cleanPrefix = (prefix && typeof prefix === 'string' && prefix.trim() !== "") ? prefix.trim() : "H";
+  const tz = timeZone || Session.getScriptTimeZone() || "America/New_York";
+  const now = new Date();
+
+  // Extract 2-digit year and 1-based month (1..12) in the target script timezone
+  const yy = Utilities.formatDate(now, tz, "yy");
+  const monthNum = parseInt(Utilities.formatDate(now, tz, "M"), 10); // 1 to 12
+  const dayNum = parseInt(Utilities.formatDate(now, tz, "d"), 10);   // 1 to 31
+  const hourNum = parseInt(Utilities.formatDate(now, tz, "H"), 10);  // 0 to 23
+  const minNum = parseInt(Utilities.formatDate(now, tz, "m"), 10);   // 0 to 59
+
+  // Crockford-safe month sequence (skips I and L)
+  const monthCodes = "ABCDEFGHJKMN";
+  const monthLetter = monthCodes.charAt(monthNum - 1) || "A";
+
+  // Crockford Base-32 alphabet (excludes I, L, O, U)
+  const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+  // 1. Encode elapsed minutes in the month (0..44,639) into a 2-char Base-32 bucket (0..1023)
+  const minutesIntoMonth = ((dayNum - 1) * 1440) + (hourNum * 60) + minNum;
+  const maxMonthMinutes = 31 * 1440; // 44,640
+  const bucket = Math.min(1023, Math.floor((minutesIntoMonth / maxMonthMinutes) * 1024));
+  const timePart = crockford.charAt(Math.floor(bucket / 32)) + crockford.charAt(bucket % 32);
+
+  // 2. Generate 2 purely random Crockford Base-32 characters (1,024 combinations per ~43-min bucket)
+  const randPart = crockford.charAt(Math.floor(Math.random() * 32)) + crockford.charAt(Math.floor(Math.random() * 32));
+
+  const generatedId = cleanPrefix + "." + yy + monthLetter + "." + timePart + randPart;
+  console.log("DocKit: Generated compact Item ID -> " + generatedId + " (TZ: " + tz + ")");
+  return generatedId;
+}
+
+/***************************************************************************************************
  * Converts a Google Drive File ID or existing Drive URL into a standardized preview URL.
  * Format: https://drive.google.com/file/d/<FILE_ID>/preview?usp=drivesdk
  * 
@@ -90,24 +138,27 @@ function getDrivePreviewUrl(fileIdOrUrl) {
 
 /***************************************************************************************************
  * Retrieves the folder hierarchy for the given document based on the HHS Archiving structure.
- * Structure: Shared Drive > #HHS Archive > Collection > Series > Item
+ * Anchors top-down from the HHS Collection root folder so both 3-level (Collection > Series)
+ * and 4-level (Collection > Series > Item) paths resolve accurately without level shifting.
  * 
  * @param {string} [docId] - Optional. If omitted, uses the currently active document.
- * @returns {Object} An object containing the names (and IDs) of the folders at each level.
+ * @param {string} [collectionRootId] - Optional. Defaults to HHS Collection root ("1XNm-5RLGgbRZjfmeQqrBWuci2SFh3CGa").
+ * @returns {Object} An object containing the names and IDs of the folders at each level.
  */
-function getArchiveFolderHierarchy(docId) {
+function getArchiveFolderHierarchy(docId, collectionRootId) {
   if (!docId) {
     const doc = DocumentApp.getActiveDocument();
     if (!doc) throw new Error("No active document found.");
     docId = doc.getId();
   }
   
+  const targetRootId = collectionRootId || "1XNm-5RLGgbRZjfmeQqrBWuci2SFh3CGa";
   const file = DriveApp.getFileById(docId);
   const path = [];
   
-  // Climb up the folder tree (up to 5 levels to reach the Shared Drive root)
+  // Climb up the folder tree (up to 8 levels to reach the Shared Drive root)
   let currentItem = file;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 8; i++) {
     const parents = currentItem.getParents();
     if (parents.hasNext()) {
       const parent = parents.next();
@@ -120,18 +171,47 @@ function getArchiveFolderHierarchy(docId) {
       break; // Reached the top or hit an access boundary
     }
   }
+
+  // Check if the document resides inside the Master HHS Collection root folder
+  const rootIdx = path.findIndex(function(p) { return p.id === targetRootId; });
+
+  if (rootIdx !== -1) {
+    // Top-down slice below HHS Collection: [0] = Collection (Level 2), [1] = Series (Level 3), [2] = Item (Level 4, optional)
+    const belowRoot = path.slice(0, rootIdx).reverse();
+    const colNode = belowRoot[0] || null;
+    const serNode = belowRoot[1] || null;
+    const itemNode = belowRoot[2] || null;
+    const archiveNode = path[rootIdx] || null;
+    const driveNode = path[rootIdx + 1] || null;
+
+    return {
+      collectionFolder: colNode ? colNode.name : "Not Found",
+      collectionId:     colNode ? colNode.id : "",
+      seriesFolder:     serNode ? serNode.name : "Not Found",
+      seriesId:         serNode ? serNode.id : "",
+      itemFolder:       itemNode ? itemNode.name : "Not Found",
+      itemId:           itemNode ? itemNode.id : "",
+      archiveRoot:      archiveNode ? archiveNode.name : "Not Found",
+      sharedDrive:      driveNode ? driveNode.name : "Not Found",
+      isInCollectionRoot: true,
+      depthFromRoot:    belowRoot.length + 1, // 1 = HHS Collection, 2 = Collection, 3 = Series, 4 = Item
+      rawPath:          path
+    };
+  }
   
-  // Map the collected path to your expected structure.
-  // Because we climbed upwards, index 0 is the immediate parent (Item), index 1 is Series, etc.
+  // Fallback for records outside HHS Collection (e.g., ~ Work in Progress or My Drive)
   return {
-    itemFolder:       path[0] ? path[0].name : "Not Found",
-    seriesFolder:     path[1] ? path[1].name : "Not Found",
-    collectionFolder: path[2] ? path[2].name : "Not Found",
-    archiveRoot:      path[3] ? path[3].name : "Not Found",
-    sharedDrive:      path[4] ? path[4].name : "Not Found",
-    
-    // Returning the raw array as well in case you need the folder IDs later
-    rawPath: path 
+    itemFolder:         path[0] ? path[0].name : "Not Found",
+    itemId:             path[0] ? path[0].id : "",
+    seriesFolder:       path[1] ? path[1].name : "Not Found",
+    seriesId:           path[1] ? path[1].id : "",
+    collectionFolder:   path[2] ? path[2].name : "Not Found",
+    collectionId:       path[2] ? path[2].id : "",
+    archiveRoot:        path[3] ? path[3].name : "Not Found",
+    sharedDrive:        path[4] ? path[4].name : "Not Found",
+    isInCollectionRoot: false,
+    depthFromRoot:      -1,
+    rawPath:            path 
   };
 }
 
