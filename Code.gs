@@ -8,13 +8,14 @@
 // const DOCKIT_VERSION = "V1.8.21"; // CLEAN-UP before deployment - DEPLOYED
 // const DOCKIT_VERSION = "V1.8.22"; // Fix IGNORED_GROUP_MEMBERS bug - DEPLOYED
 // const DOCKIT_VERSION = "V1.8.23"; // Adding default Item ID
-const DOCKIT_VERSION = "V1.8.30"; // Changing getArchiveFolderHierarchy
+// const DOCKIT_VERSION = "V1.8.31"; // Remove obsolete Header ZWS, processPlaceholder alias, and buildAsciiTree
+const DOCKIT_VERSION = "V1.8.32"; // Expose generateZwsBoundaries publicly
 
 /**************************************************************************************************
  * Library inserted in Apps Scripts as DocKit - has the following public functions:
  * 
  * --- FOLDER & CONTENT UTILITIES ---
- * getArchiveFolderHierarchy(docId)
+ * getArchiveFolderHierarchy(docId, collectionRootId)
  *    - Retrieves the folder hierarchy (Item, Series, Collection) for a given document.
  * insertBodyContentAtTop(sourceContainer, targetBody)
  *    - Copies all elements from a source container and inserts them at the top of a target body.
@@ -24,16 +25,12 @@ const DOCKIT_VERSION = "V1.8.30"; // Changing getArchiveFolderHierarchy
  *    - Converts standard hex color strings (e.g., "#ffffff") into decimal RGB objects for Docs API.
  * 
  * --- ZERO-WIDTH SPACE (ZWS) PLACEHOLDER UTILITIES ---
- * getPlaceholderFromHeader(placeholder, headerType)
- *    - Retrieves hidden metadata from the Document Header based on ZWS boundaries.
+ * generateZwsBoundaries(placeholder)
+ *    - Generates unique invisible start/end Zero-Width Space boundary markers for a key.
  * getPlaceholderFromBody(placeholder)
  *    - Retrieves hidden metadata from the Document Body based on ZWS boundaries.
- * processPlaceholderInHeader(placeholder, newContent, headerType)
- *    - Updates or inserts text in the Document Header using hidden ZWS boundaries.
  * processPlaceholderSpaceBoundaries(placeholder, newContent, url)
  *    - Updates or inserts text in the Document Body using hidden boundaries, optionally hyperlinking it.
- * processPlaceholder(placeholder, newContent) 
- *    - Legacy alias for processPlaceholderSpaceBoundaries.
  * 
  * --- METADATA IMAGE UTILITIES ---
  * injectMetadataImage(propertiesObj)
@@ -269,229 +266,6 @@ function copyContainerContents(sourceContainer, targetContainer) {
   }
 }
 
-/**************************************************************************************************
- * Retrieves metadata from the Document Header based on the Zero-Width Space Boundaries.
- * Can be restricted to a specific header type.
- * 
- * @param {string} placeholder - The raw key name (e.g., "user_profile")
- * @param {string} [headerType] - Optional. "First Page", "Even Page", or "Default".
- * @returns {string|null} The extracted text, "UNFILLED_PLACEHOLDER" if empty, or null if missing.
- */
-function getPlaceholderFromHeader(placeholder, headerType) {
-  const doc = DocumentApp.getActiveDocument();
-  const targetType = parseHeaderType_(headerType);
-  const headers = getActiveHeaders_(doc, targetType);
-  
-  if (!headers || headers.length === 0) return null;
-
-  const boundaries = generateZwsBoundaries_(placeholder);
-  // Strip out brackets if they exist, then format it perfectly
-  const cleanPlaceholder = placeholder.replace(/^{{|}}$/g, '');
-  const fullPlaceholder = "{{" + cleanPlaceholder + "}}";
-  
-  // 1. Look for the raw {{placeholder}} FIRST
-  const escapedPlaceholder = fullPlaceholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const header of headers) {
-    const found = header.findText(escapedPlaceholder);
-    if (found) {
-      // Return a standard short string your main script can check for
-      return "UNFILLED_PLACEHOLDER"; 
-    }
-  }
-
-  // 2. If no {{placeholder}} is found, look for data that has already been populated (bounded by ZWS markers)
-  const regex = boundaries.start + ".*?" + boundaries.end;
-  for (const header of headers) {
-    const found = header.findText(regex);
-    if (found) {
-      const textElement = found.getElement().asText();
-      
-      // Extract the exact text match from the document
-      const matchText = textElement.getText().substring(
-        found.getStartOffset(), 
-        found.getEndOffsetInclusive() + 1
-      );
-      
-      // Strip the invisible start and end boundaries, returning only the content
-      const content = matchText.substring(boundaries.start.length, matchText.length - boundaries.end.length);
-      return content;
-    }
-  }
-
-  // 3. Not found anywhere in the targeted header(s)
-  return null;
-}
-
-/***************************************************************************************************
- * Dynamically updates or inserts document content using invisible Zero-Width Space Boundaries.
- * Searches and updates the Document Header. Can be restricted to a specific header type.
- * 
- * @param {string} placeholder - The raw key name (e.g., "user_profile")
- * @param {string} newContent - The text to insert.
- * @param {string} [headerType] - Optional. "First Page", "Even Page", or "Default".
- */
-function processPlaceholderInHeader(placeholder, newContent, headerType) {
-  // Strip out brackets if they exist, then format it perfectly
-  const cleanPlaceholder = placeholder.replace(/^{{|}}$/g, '');
-  const fullPlaceholder = "{{" + cleanPlaceholder + "}}";
-  const doc = DocumentApp.getActiveDocument();
-  
-  // Parse the optional target type (returns null if not specified)
-  const targetType = parseHeaderType_(headerType);
-  
-  // Reuses the ZWS generator from the original body script
-  const boundaries = generateZwsBoundaries_(placeholder);
-
-  // 1. Try to replace a typed {{placeholder}} FIRST
-  if (executeZwsPlaceholderReplacementHeader_(doc, fullPlaceholder, boundaries, newContent, targetType)) return;
-  
-  // 2. Try to update an existing hidden boundary
-  if (executeZwsUpdateHeader_(doc, boundaries, newContent, targetType)) return;
-  
-  // 3. Fallback: Insert at cursor (if applicable), otherwise append to the targeted header
-  executeZwsFallbackInsertionHeader_(doc, boundaries, newContent, targetType);
-}
-
-// ==============================================================================
-// Header-specific private helper functions
-// ==============================================================================
-
-/**
- * Normalizes the user's input string.
- */
-function parseHeaderType_(headerType) {
-  if (!headerType || typeof headerType !== 'string') return null;
-  
-  const normalized = headerType.trim().toUpperCase().replace(/\s+/g, '_');
-  if (['FIRST_PAGE', 'EVEN_PAGE', 'DEFAULT'].includes(normalized)) {
-    return normalized;
-  }
-  return null;
-}
-
-/**
- * Retrieves the targeted header section by traversing the document's underlying structure.
- * If no target is specified, it returns all active headers.
- */
-function getActiveHeaders_(doc, targetType) {
-  const documentElement = doc.getBody().getParent();
-  const numChildren = documentElement.getNumChildren();
-  const allHeaders = [];
-  
-  // Extract all generic header sections from the document structure
-  for (let i = 0; i < numChildren; i++) {
-    const child = documentElement.getChild(i);
-    if (child.getType() === DocumentApp.ElementType.HEADER_SECTION) {
-      allHeaders.push(child.asHeaderSection());
-    }
-  }
-  
-  // If no specific type was requested, return all found headers
-  if (!targetType) return allHeaders;
-  
-  // Best-effort mapping: GAS doesn't label headers, but they consistently appear in this order:
-  // [0] = Default Header, [1] = First Page Header, [2] = Even Page Header
-  const targetIndex = targetType === 'DEFAULT' ? 0 : 
-                      targetType === 'FIRST_PAGE' ? 1 : 
-                      targetType === 'EVEN_PAGE' ? 2 : -1;
-                      
-  if (targetIndex !== -1 && allHeaders.length > targetIndex) {
-    return [allHeaders[targetIndex]];
-  }
-  
-  // Fallback: If the requested header type hasn't been created yet, return empty
-  return [];
-}
-
-function executeZwsUpdateHeader_(doc, boundaries, newContent, targetType) {
-  const headers = getActiveHeaders_(doc, targetType);
-  const regex = boundaries.start + ".*?" + boundaries.end;
-  
-  for (const header of headers) {
-    const found = header.findText(regex);
-    if (found) {
-      const textElement = found.getElement().asText();
-      const start = found.getStartOffset();
-      const end = found.getEndOffsetInclusive();
-      const insertStr = boundaries.start + newContent + boundaries.end;
-
-      const attrs = textElement.getAttributes(start);
-      textElement.insertText(start, insertStr);
-      textElement.setAttributes(start, start + insertStr.length - 1, attrs); 
-      textElement.deleteText(start + insertStr.length, end + insertStr.length);
-      return true;
-    }
-  }
-  return false;
-}
-
-function executeZwsPlaceholderReplacementHeader_(doc, fullPlaceholder, boundaries, newContent, targetType) {
-  const headers = getActiveHeaders_(doc, targetType);
-  const escapedPlaceholder = fullPlaceholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  
-  for (const header of headers) {
-    const found = header.findText(escapedPlaceholder);
-    if (found) {
-      const textElement = found.getElement().asText();
-      const start = found.getStartOffset();
-      const end = found.getEndOffsetInclusive();
-      const insertStr = boundaries.start + newContent + boundaries.end;
-
-      const attrs = textElement.getAttributes(start);
-      textElement.insertText(start, insertStr);
-      textElement.setAttributes(start, start + insertStr.length - 1, attrs); 
-      textElement.deleteText(start + insertStr.length, end + insertStr.length);
-      return true;
-    }
-  }
-  return false;
-}
-
-function executeZwsFallbackInsertionHeader_(doc, boundaries, newContent, targetType) {
-  const cursor = doc.getCursor();
-  
-  // If the user didn't force a specific header type, check if they left their cursor in ANY header
-  if (!targetType && cursor) {
-    let element = cursor.getElement();
-    let isInHeader = false;
-    
-    while (element) {
-      if (element.getType() === DocumentApp.ElementType.HEADER_SECTION) {
-        isInHeader = true;
-        break;
-      }
-      element = element.getParent();
-    }
-
-    if (isInHeader) {
-      const textElement = cursor.insertText(boundaries.start + newContent + boundaries.end);
-      if (textElement) return true;
-    }
-  }
-
-  // Fallback: Append directly to the targeted header
-  const headers = getActiveHeaders_(doc, targetType);
-  let targetHeader = headers.length > 0 ? headers[0] : null;
-  
-  if (!targetHeader) {
-    // We cannot programmatically create a First/Even page header via GAS if it doesn't exist.
-    if (targetType && targetType !== 'DEFAULT') return false; 
-    
-    // We CAN create the Default header if it doesn't exist
-    targetHeader = doc.getHeader() || doc.addHeader();
-  }
-
-  // Check if the last paragraph is empty so we don't create unnecessary vertical spacing
-  const paragraphs = targetHeader.getParagraphs();
-  if (paragraphs.length > 0 && paragraphs[paragraphs.length - 1].getText().trim() === "") {
-    paragraphs[paragraphs.length - 1].setText(boundaries.start + newContent + boundaries.end);
-  } else {
-    targetHeader.appendParagraph(boundaries.start + newContent + boundaries.end);
-  }
-  
-  return true;
-}
-
 /***************************************************************************************************
  * Dynamically updates or inserts document content using invisible Zero-Width Space Boundaries.
  * Only searches the body, not the headers or footers.
@@ -528,14 +302,6 @@ function processPlaceholderSpaceBoundaries(placeholder, newContent, url) {
   );
 }
 
-/***************************************************************************************************
- * ALIAS: Ensures legacy calls to processPlaceholder automatically use the new ZWS logic.
- * **************************************************************************************************
- */
-function processPlaceholder(placeholder, newContent) {
-  return processPlaceholderSpaceBoundaries(placeholder, newContent);
-}
-
 // ==============================================================================
 // Private helper functions (hidden from library consumers)
 // ==============================================================================
@@ -543,9 +309,13 @@ function processPlaceholder(placeholder, newContent) {
 /**
  * Generates unique start and end zero-width markers for a given string.
  * Converts characters to an invisible binary-like sequence to guarantee uniqueness.
+ *
+ * @param {string} placeholder - The raw placeholder key name (e.g., "ITEM_ID").
+ * @returns {{start: string, end: string}} Object containing invisible start and end markers.
  */
-function generateZwsBoundaries_(placeholder) {
-  const uniqueHiddenId = placeholder.split('').map(function(c) {
+function generateZwsBoundaries(placeholder) {
+  const cleanKey = (placeholder || "").replace(/^{{|}}$/g, '');
+  const uniqueHiddenId = cleanKey.split('').map(function(c) {
     return c.charCodeAt(0).toString(2).split('').map(function(b) {
       return b === '1' ? '\u200B' : '\u200C';
     }).join('');
@@ -555,6 +325,10 @@ function generateZwsBoundaries_(placeholder) {
   const endMarker = '\u200C\u200D' + uniqueHiddenId + '\u200D\u200C';
   
   return { start: startMarker, end: endMarker };
+}
+
+function generateZwsBoundaries_(placeholder) {
+  return generateZwsBoundaries(placeholder);
 }
 
 function executeZwsUpdate_(doc, boundaries, newContent, url) {
@@ -1427,68 +1201,4 @@ function getExpandedIgnoredEmails(baseIgnoredEmails, storedGroupMembers) {
   const uniqueCombined = Array.from(new Set(combined));
   console.log("DocKit: Resolved " + uniqueCombined.length + " total ignored email(s) (" + baseList.length + " base, " + groupMembers.length + " synced group members).");
   return uniqueCombined;
-}
-
-/***************************************************************************************************
- * Generates a formatted ASCII plaintext tree from a flat array of file/folder objects.
- * 
- * @param {string} rootTitle - The title to display at the very top of the tree.
- * @param {Array} items - Array of objects: { id, parentId, name, isFolder (boolean), suffix (optional string) }
- * @param {string} rootId - The ID of the root node where the tracing should begin.
- * @returns {string} The formatted ASCII text.
- **************************************************************************************************/
-function buildAsciiTree(rootTitle, items, rootId) {
-  const childrenMap = {};
-  
-  // 1. Build an adjacency map of parentId -> children array
-  items.forEach(function(item) {
-    const pid = item.parentId || 'ORPHAN';
-    if (!childrenMap[pid]) childrenMap[pid] = [];
-    childrenMap[pid].push(item);
-  });
-
-  // 2. Sort children: Folders first, then alphabetically by name
-  for (const pid in childrenMap) {
-    childrenMap[pid].sort(function(a, b) {
-      if (a.isFolder && !b.isFolder) return -1;
-      if (!a.isFolder && b.isFolder) return 1;
-      return a.name.localeCompare(b.name);
-    });
-  }
-
-  let treeText = rootTitle + "\n";
-
-  // 3. Recursive formatter
-  function traverse(nodeId, prefix) {
-    const children = childrenMap[nodeId] || [];
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      const isLast = (i === children.length - 1);
-      const connector = isLast ? "└── " : "├── ";
-      
-      // Select icon (Folders vs Shortcuts/Files)
-      let icon = child.isFolder ? "📁 " : "📄 ";
-      if (child.mimeType === 'application/vnd.google-apps.shortcut') icon = "🔗 ";
-      
-      const suffix = child.suffix ? child.suffix : "";
-      
-      let displayName = child.name;
-      if (displayName.length > 50) {
-        displayName = displayName.substring(0, 47) + "...";
-      }
-
-      treeText += prefix + connector + icon + displayName + suffix + "\n";
-
-      // If it's a folder, traverse its children, increasing the indentation prefix
-      if (child.isFolder) {
-        const nextPrefix = prefix + (isLast ? "    " : "│   ");
-        traverse(child.id, nextPrefix);
-      }
-    }
-  }
-
-  
-
-  traverse(rootId, "");
-  return treeText;
 }
