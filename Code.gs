@@ -9,7 +9,8 @@
 // const DOCKIT_VERSION = "V1.8.22"; // Fix IGNORED_GROUP_MEMBERS bug - DEPLOYED
 // const DOCKIT_VERSION = "V1.8.23"; // Adding default Item ID
 // const DOCKIT_VERSION = "V1.8.31"; // Remove obsolete Header ZWS, processPlaceholder alias, and buildAsciiTree
-const DOCKIT_VERSION = "V1.8.32"; // Expose generateZwsBoundaries publicly
+// const DOCKIT_VERSION = "V1.8.32"; // Expose generateZwsBoundaries publicly
+const DOCKIT_VERSION = "V1.8.33"; // Include choice description in getDriveLabelChoices
 
 /**************************************************************************************************
  * Library inserted in Apps Scripts as DocKit - has the following public functions:
@@ -1024,6 +1025,7 @@ function getDriveLabelChoices(labelId, fieldId, cacheKey) {
       return {
         title: choice.properties.displayName,
         value: choice.id,
+        description: (choice.properties && choice.properties.description) ? choice.properties.description : "",
         bgColor: bgColor,
         textColor: textColor
       };
