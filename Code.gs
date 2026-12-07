@@ -10,7 +10,8 @@
 // const DOCKIT_VERSION = "V1.8.23"; // Adding default Item ID
 // const DOCKIT_VERSION = "V1.8.31"; // Remove obsolete Header ZWS, processPlaceholder alias, and buildAsciiTree
 // const DOCKIT_VERSION = "V1.8.32"; // Expose generateZwsBoundaries publicly
-const DOCKIT_VERSION = "V1.8.33"; // Include choice description in getDriveLabelChoices
+// const DOCKIT_VERSION = "V1.8.33"; // Include choice description in getDriveLabelChoices
+const DOCKIT_VERSION = "V1.8.34"; // 
 
 /**************************************************************************************************
  * Library inserted in Apps Scripts as DocKit - has the following public functions:
