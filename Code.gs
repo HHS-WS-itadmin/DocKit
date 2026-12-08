@@ -11,7 +11,8 @@
 // const DOCKIT_VERSION = "V1.8.31"; // Remove obsolete Header ZWS, processPlaceholder alias, and buildAsciiTree
 // const DOCKIT_VERSION = "V1.8.32"; // Expose generateZwsBoundaries publicly
 // const DOCKIT_VERSION = "V1.8.33"; // Include choice description in getDriveLabelChoices
-const DOCKIT_VERSION = "V1.8.34"; // 
+// const DOCKIT_VERSION = "V1.8.34"; // 
+const DOCKIT_VERSION = "V1.8.35"; // Audit fixes
 
 /**************************************************************************************************
  * Library inserted in Apps Scripts as DocKit - has the following public functions:
@@ -128,8 +129,10 @@ function generateCompactItemId(prefix, timeZone) {
  */
 function getDrivePreviewUrl(fileIdOrUrl) {
   if (!fileIdOrUrl || typeof fileIdOrUrl !== 'string') return "";
-  const match = fileIdOrUrl.match(/[-\w]{25,}/);
-  const fileId = match ? match[0] : fileIdOrUrl.trim();
+  const trimmed = fileIdOrUrl.trim();
+  const urlMatch = trimmed.match(/\/d\/([-\w]{25,})/) || trimmed.match(/[?&]id=([-\w]{25,})/);
+  const fallbackMatch = !urlMatch ? trimmed.match(/[-\w]{25,}/) : null;
+  const fileId = urlMatch ? urlMatch[1] : (fallbackMatch ? fallbackMatch[0] : trimmed);
   const previewUrl = "https://drive.google.com/file/d/" + fileId + "/preview?usp=drivesdk";
   console.log("DocKit: Generated preview URL -> " + previewUrl);
   return previewUrl;
@@ -233,6 +236,12 @@ function insertBodyContentAtTop(sourceContainer, targetBody) {
       targetBody.insertListItem(0, child.asListItem());
     } else if (type === DocumentApp.ElementType.EQUATION) {
       targetBody.insertEquation(0, child.asEquation());
+    } else if (type === DocumentApp.ElementType.HORIZONTAL_RULE) {
+      targetBody.insertHorizontalRule(0);
+    } else if (type === DocumentApp.ElementType.PAGE_BREAK) {
+      targetBody.insertPageBreak(0);
+    } else if (type === DocumentApp.ElementType.INLINE_IMAGE) {
+      targetBody.insertImage(0, child.asInlineImage().getBlob());
     }
   }
 }
@@ -259,6 +268,12 @@ function copyContainerContents(sourceContainer, targetContainer) {
       targetContainer.appendListItem(child.asListItem());
     } else if (type === DocumentApp.ElementType.EQUATION) {
       targetContainer.appendEquation(child.asEquation());
+    } else if (type === DocumentApp.ElementType.HORIZONTAL_RULE) {
+      targetContainer.appendHorizontalRule();
+    } else if (type === DocumentApp.ElementType.PAGE_BREAK && typeof targetContainer.appendPageBreak === 'function') {
+      targetContainer.appendPageBreak();
+    } else if (type === DocumentApp.ElementType.INLINE_IMAGE) {
+      targetContainer.appendImage(child.asInlineImage().getBlob());
     }
   }
 
